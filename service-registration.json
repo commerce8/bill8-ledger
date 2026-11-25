@@ -18,7 +18,8 @@
       "telemetry_property": {
         "slug": "ledger",
         "name": "Bill8:Ledger Telemetry"
-      }
+      },
+      "exposure": "internal"
     }
   ]
 }
