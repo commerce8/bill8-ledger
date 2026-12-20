@@ -40,7 +40,7 @@ pub async fn create_payout(
     headers: HeaderMap,
     Json(req): Json<CreatePayoutRequest>,
 ) -> Result<Json<Payout>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -48,6 +48,10 @@ pub async fn create_payout(
         sentin8::shield::EvalTarget::new("bill8:ledger:payouts:write"),
     )
     .await?;
+
+    // The tenant this request is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::auth::resolve_request_env(&a, &headers)?;
 
     let amount: Decimal = req.amount.parse().map_err(|_| {
         (
@@ -60,7 +64,7 @@ pub async fn create_payout(
     }
 
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
 
@@ -68,14 +72,14 @@ pub async fn create_payout(
     if let Some(key) = req.idempotency_key.as_deref() {
         if let Ok(Some(row)) =
             sqlx::query("SELECT id FROM ledger.payouts WHERE env_id = $1 AND idempotency_key = $2")
-                .bind(a.env_id())
+                .bind(env_id)
                 .bind(key)
                 .fetch_optional(&mut *conn)
                 .await
         {
             let id: Uuid = row.get("id");
             conn.commit().await.map_err(err_db)?;
-            return get_payout_row(&state, a.env_id(), id).await;
+            return get_payout_row(&state, env_id, id).await;
         }
     }
 
@@ -91,7 +95,7 @@ pub async fn create_payout(
     .map(|r| r.get::<Uuid, _>("id"))
     .ok_or_else(|| (StatusCode::NOT_FOUND, "available balance not found".into()))?;
 
-    let locked = fetch_balance_for_update(&mut conn, avail, a.env_id()).await?;
+    let locked = fetch_balance_for_update(&mut conn, avail, env_id).await?;
     if locked.amount < amount {
         return Err(map_domain(LedgerError::InsufficientFunds {
             available: locked.amount.to_string(),
@@ -120,7 +124,7 @@ pub async fn create_payout(
            VALUES ($1, $2, $3, $4, $5, $6, 'payout', 'payout', $7, $8)"#,
     )
     .bind(tx_id)
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(avail)
     .bind(pending)
     .bind(amount)
@@ -156,7 +160,7 @@ pub async fn create_payout(
            RETURNING id, env_id, account_id, external_account_ref, amount, currency, status, created_at"#,
     )
     .bind(payout_id)
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(req.account_id)
     .bind(&req.external_account_ref)
     .bind(amount)
@@ -171,7 +175,7 @@ pub async fn create_payout(
         r#"INSERT INTO ledger.outbox (env_id, event_type, payload)
            VALUES ($1, 'bill8:ledger:payout:created', $2)"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(serde_json::json!({ "payout_id": payout_id, "amount": req.amount, "currency": req.currency }))
     .execute(&mut *conn)
     .await
@@ -196,7 +200,7 @@ pub async fn list_payouts(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<Payout>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -205,8 +209,12 @@ pub async fn list_payouts(
     )
     .await?;
 
+    // The tenant this request is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::auth::resolve_request_env(&a, &headers)?;
+
     let mut conn = state.pool.acquire().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
 
@@ -237,7 +245,7 @@ pub async fn get_payout(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Payout>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -245,7 +253,11 @@ pub async fn get_payout(
         sentin8::shield::EvalTarget::new("bill8:ledger:payouts:read"),
     )
     .await?;
-    get_payout_row(&state, a.env_id(), id).await
+
+    // The tenant this request is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::auth::resolve_request_env(&a, &headers)?;
+    get_payout_row(&state, env_id, id).await
 }
 
 async fn get_payout_row(

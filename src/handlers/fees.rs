@@ -43,7 +43,7 @@ pub async fn list_fees(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<FeeResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -52,8 +52,12 @@ pub async fn list_fees(
     )
     .await?;
 
+    // The tenant this request is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::auth::resolve_request_env(&a, &headers)?;
+
     let mut conn = state.pool.acquire().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
 

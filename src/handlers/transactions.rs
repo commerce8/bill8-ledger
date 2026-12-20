@@ -52,7 +52,7 @@ pub async fn post_transaction(
     headers: HeaderMap,
     Json(req): Json<PostTransactionRequest>,
 ) -> Result<Json<BalanceTransaction>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -60,6 +60,10 @@ pub async fn post_transaction(
         sentin8::shield::EvalTarget::new("bill8:ledger:balance-transactions:write"),
     )
     .await?;
+
+    // The tenant this request is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::auth::resolve_request_env(&a, &headers)?;
 
     let amount: Decimal = req.amount.parse().map_err(|_| {
         (
@@ -72,7 +76,7 @@ pub async fn post_transaction(
     }
 
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
 
@@ -83,7 +87,7 @@ pub async fn post_transaction(
                       transaction_type, source_type, source_id, created_at
                FROM ledger.balance_transactions WHERE env_id = $1 AND idempotency_key = $2"#,
         )
-        .bind(a.env_id())
+        .bind(env_id)
         .bind(key)
         .fetch_optional(&mut *conn)
         .await
@@ -96,8 +100,8 @@ pub async fn post_transaction(
     }
 
     // Row-lock both legs; validate currency + debit funds before writing.
-    let debit = fetch_balance_for_update(&mut conn, req.debit_balance_id, a.env_id()).await?;
-    let credit = fetch_balance_for_update(&mut conn, req.credit_balance_id, a.env_id()).await?;
+    let debit = fetch_balance_for_update(&mut conn, req.debit_balance_id, env_id).await?;
+    let credit = fetch_balance_for_update(&mut conn, req.credit_balance_id, env_id).await?;
 
     if debit.currency != req.currency || credit.currency != req.currency {
         return Err(map_domain(LedgerError::CurrencyMismatch {
@@ -131,7 +135,7 @@ pub async fn post_transaction(
                      transaction_type, source_type, source_id, created_at"#,
     )
     .bind(tx_id)
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(req.debit_balance_id)
     .bind(req.credit_balance_id)
     .bind(amount)
@@ -167,7 +171,7 @@ pub async fn post_transaction(
         r#"INSERT INTO ledger.outbox (env_id, event_type, payload)
            VALUES ($1, 'bill8:ledger:balance_transaction:created', $2)"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(serde_json::json!({
         "transaction_id": tx_id,
         "debit_balance_id": req.debit_balance_id,
@@ -205,7 +209,7 @@ pub async fn list_transactions(
     headers: HeaderMap,
     Query(q): Query<ListTransactionsQuery>,
 ) -> Result<Json<Vec<BalanceTransaction>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -214,8 +218,12 @@ pub async fn list_transactions(
     )
     .await?;
 
+    // The tenant this request is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::auth::resolve_request_env(&a, &headers)?;
+
     let mut conn = state.pool.acquire().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
 

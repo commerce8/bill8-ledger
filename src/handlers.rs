@@ -36,6 +36,10 @@ pub struct AppState {
     pub bus_client: sentin8::bus::client::BusClient,
     /// Shield policy engine - step 5 is the ONLY gate.
     pub policy: Arc<Engine>,
+    /// Certificate-workload map: Bill8:Payments posts a balance-transaction
+    /// with its `bill8-payments-ledger` workload certificate and NO bearer,
+    /// so the handlers need this map to resolve its identity.
+    pub workload_registry: sentin8::auth::workload_registry::WorkloadMap,
 }
 
 /// Set the transaction-local RLS tenant context on a connection.

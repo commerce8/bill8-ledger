@@ -60,7 +60,7 @@ pub async fn create_payout_schedule(
     headers: HeaderMap,
     Json(req): Json<CreatePayoutScheduleRequest>,
 ) -> Result<Json<PayoutScheduleResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -68,6 +68,10 @@ pub async fn create_payout_schedule(
         sentin8::shield::EvalTarget::new("bill8:ledger:payout-schedules:write"),
     )
     .await?;
+
+    // The tenant this request is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::auth::resolve_request_env(&a, &headers)?;
 
     if !matches!(req.interval.as_str(), "daily" | "weekly" | "monthly") {
         return Err((
@@ -83,7 +87,7 @@ pub async fn create_payout_schedule(
     })?;
 
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
 
@@ -95,7 +99,7 @@ pub async fn create_payout_schedule(
            RETURNING id, account_id, interval, minimum_amount, currency, enabled"#,
     )
     .bind(id)
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(req.account_id)
     .bind(&req.external_account_ref)
     .bind(&req.interval)
@@ -109,7 +113,7 @@ pub async fn create_payout_schedule(
         r#"INSERT INTO ledger.outbox (env_id, event_type, payload)
            VALUES ($1, 'bill8:ledger:payout_schedule:created', $2)"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(serde_json::json!({ "payout_schedule_id": id }))
     .execute(&mut *conn)
     .await
@@ -134,7 +138,7 @@ pub async fn list_payout_schedules(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<PayoutScheduleResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -143,8 +147,12 @@ pub async fn list_payout_schedules(
     )
     .await?;
 
+    // The tenant this request is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::auth::resolve_request_env(&a, &headers)?;
+
     let mut conn = state.pool.acquire().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
 
@@ -174,7 +182,7 @@ pub async fn delete_payout_schedule(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -183,8 +191,12 @@ pub async fn delete_payout_schedule(
     )
     .await?;
 
+    // The tenant this request is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::auth::resolve_request_env(&a, &headers)?;
+
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
 
@@ -224,10 +236,14 @@ pub async fn run_payout_schedules(
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     // Cron proxy-back: the cron workload presents its certificate (the
     // TLS handshake is the identity; verification is the standard pipeline).
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
+
+    // The tenant this request is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::auth::resolve_request_env(&a, &headers)?;
 
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
 
@@ -283,7 +299,7 @@ pub async fn run_payout_schedules(
                VALUES ($1, $2, $3, $4, $5, $6, 'payout', 'payout_schedule', $7, $8)"#,
         )
         .bind(Uuid::new_v4())
-        .bind(a.env_id())
+        .bind(env_id)
         .bind(avail_row.get::<Uuid, _>("id"))
         .bind(pending)
         .bind(available)
@@ -316,7 +332,7 @@ pub async fn run_payout_schedules(
                VALUES ($1, $2, $3, $4, $5, $6, 'pending')"#,
         )
         .bind(payout_id)
-        .bind(a.env_id())
+        .bind(env_id)
         .bind(account_id)
         .bind(&external_ref)
         .bind(available)
@@ -329,7 +345,7 @@ pub async fn run_payout_schedules(
             r#"INSERT INTO ledger.outbox (env_id, event_type, payload)
                VALUES ($1, 'bill8:ledger:payout:created', $2)"#,
         )
-        .bind(a.env_id())
+        .bind(env_id)
         .bind(serde_json::json!({ "payout_id": payout_id, "schedule_id": schedule_id }))
         .execute(&mut *conn)
         .await

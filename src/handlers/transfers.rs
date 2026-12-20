@@ -56,7 +56,7 @@ pub async fn create_transfer(
     headers: HeaderMap,
     Json(req): Json<CreateTransferRequest>,
 ) -> Result<Json<Transfer>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -64,6 +64,10 @@ pub async fn create_transfer(
         sentin8::shield::EvalTarget::new("bill8:ledger:transfers:write"),
     )
     .await?;
+
+    // The tenant this request is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::auth::resolve_request_env(&a, &headers)?;
 
     let amount: Decimal = req.amount.parse().map_err(|_| {
         (
@@ -76,14 +80,14 @@ pub async fn create_transfer(
     }
 
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
 
     // Delegate the movement to the double-entry engine (row-locked legs).
     crate::handlers::transactions::post_transaction_in_tx(
         &mut conn,
-        a.env_id(),
+        env_id,
         bill8::ledger::contracts::PostTransactionRequest {
             debit_balance_id: req.from_balance_id,
             credit_balance_id: req.to_balance_id,
@@ -104,7 +108,7 @@ pub async fn create_transfer(
            RETURNING id, from_balance_id, to_balance_id, amount, currency, created_at"#,
     )
     .bind(id)
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(req.from_balance_id)
     .bind(req.to_balance_id)
     .bind(amount)
@@ -118,7 +122,7 @@ pub async fn create_transfer(
         r#"INSERT INTO ledger.outbox (env_id, event_type, payload)
            VALUES ($1, 'bill8:ledger:transfer:created', $2)"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(serde_json::json!({ "transfer_id": id, "amount": req.amount }))
     .execute(&mut *conn)
     .await
@@ -152,7 +156,7 @@ pub async fn list_transfers(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<Transfer>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -161,8 +165,12 @@ pub async fn list_transfers(
     )
     .await?;
 
+    // The tenant this request is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::auth::resolve_request_env(&a, &headers)?;
+
     let mut conn = state.pool.acquire().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
 
@@ -204,7 +212,7 @@ pub async fn upsert_fee(
     headers: HeaderMap,
     Json(req): Json<UpsertFeeRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -212,6 +220,10 @@ pub async fn upsert_fee(
         sentin8::shield::EvalTarget::new("bill8:ledger:fees:write"),
     )
     .await?;
+
+    // The tenant this request is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::auth::resolve_request_env(&a, &headers)?;
 
     let fixed: Decimal = req.fixed_amount.parse().map_err(|_| {
         (
@@ -221,7 +233,7 @@ pub async fn upsert_fee(
     })?;
 
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
 
@@ -231,7 +243,7 @@ pub async fn upsert_fee(
            ON CONFLICT (env_id, transaction_type, currency)
            DO UPDATE SET fixed_amount = EXCLUDED.fixed_amount, bps = EXCLUDED.bps, updated_at = now()"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(&req.transaction_type)
     .bind(fixed)
     .bind(req.bps)
@@ -244,7 +256,7 @@ pub async fn upsert_fee(
         r#"INSERT INTO ledger.outbox (env_id, event_type, payload)
            VALUES ($1, 'bill8:ledger:fee:updated', $2)"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(serde_json::json!({ "transaction_type": req.transaction_type, "bps": req.bps }))
     .execute(&mut *conn)
     .await
@@ -253,7 +265,7 @@ pub async fn upsert_fee(
     conn.commit().await.map_err(err_db)?;
     emit_event(
         &state.pool,
-        a.env_id(),
+        env_id,
         "bill8:ledger:fee:updated",
         serde_json::json!({ "transaction_type": req.transaction_type }),
     )

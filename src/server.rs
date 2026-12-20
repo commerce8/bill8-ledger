@@ -73,11 +73,32 @@ pub async fn build_state(core: sentin8::shell::ServiceCore) -> anyhow::Result<ha
     // no second engine or consumer here (policy design §4.2b).
     let policy_engine = core.admin.policy.clone();
 
+    // Certificate-workload map (the Bank8:Ledger precedent): Bill8:Payments
+    // posts with its `bill8-payments-ledger` workload certificate and NO
+    // bearer, so the handlers need this map to resolve its identity.
+    // Fail-open-with-warning at boot: the bearer path keeps serving while
+    // token-free calls fail closed until the next boot.
+    let workload_registry = match sentin8::auth::workload_registry::WorkloadMap::boot_load(
+        "bill8:ledger",
+    )
+    .await
+    {
+        Ok(map) => map,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "ledger: workload registry map unavailable at boot - certificate-workload calls fail-closed until next boot"
+            );
+            sentin8::auth::workload_registry::WorkloadMap::boot_load_empty("bill8:ledger")
+        }
+    };
+
     Ok(handlers::AppState {
         config: Arc::new(config),
         pool: core.pool.clone(),
         bus_client,
         policy: policy_engine,
+        workload_registry,
     })
 }
 

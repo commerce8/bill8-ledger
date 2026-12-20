@@ -42,7 +42,7 @@ pub async fn create_account(
     headers: HeaderMap,
     Json(req): Json<CreateAccountRequest>,
 ) -> Result<Json<AccountResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -50,6 +50,10 @@ pub async fn create_account(
         sentin8::shield::EvalTarget::new("bill8:ledger:accounts:write"),
     )
     .await?;
+
+    // The tenant this request is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::auth::resolve_request_env(&a, &headers)?;
 
     let account_type = match req.account_type.as_str() {
         "customer" | "platform" | "connected" => req.account_type.clone(),
@@ -62,7 +66,7 @@ pub async fn create_account(
     };
 
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
 
@@ -73,7 +77,7 @@ pub async fn create_account(
            RETURNING id, account_type, display_name, created_at"#,
     )
     .bind(id)
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(&account_type)
     .bind(&req.display_name)
     .fetch_one(&mut *conn)
@@ -87,7 +91,7 @@ pub async fn create_account(
                VALUES ($1, $2, $3, 'USD', 0)
                ON CONFLICT (account_id, name, currency) DO NOTHING"#,
         )
-        .bind(a.env_id())
+        .bind(env_id)
         .bind(id)
         .bind(name)
         .execute(&mut *conn)
@@ -100,7 +104,7 @@ pub async fn create_account(
         r#"INSERT INTO ledger.outbox (env_id, event_type, payload)
            VALUES ($1, 'bill8:ledger:account:created', $2)"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(serde_json::json!({ "account_id": id, "account_type": account_type }))
     .execute(&mut *conn)
     .await
@@ -132,7 +136,7 @@ pub async fn list_accounts(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<AccountResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -141,8 +145,12 @@ pub async fn list_accounts(
     )
     .await?;
 
+    // The tenant this request is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::auth::resolve_request_env(&a, &headers)?;
+
     let mut conn = state.pool.acquire().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
 
