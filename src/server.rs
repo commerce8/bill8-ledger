@@ -78,20 +78,17 @@ pub async fn build_state(core: sentin8::shell::ServiceCore) -> anyhow::Result<ha
     // bearer, so the handlers need this map to resolve its identity.
     // Fail-open-with-warning at boot: the bearer path keeps serving while
     // token-free calls fail closed until the next boot.
-    let workload_registry = match sentin8::auth::workload_registry::WorkloadMap::boot_load(
-        "bill8:ledger",
-    )
-    .await
-    {
-        Ok(map) => map,
-        Err(e) => {
-            tracing::warn!(
-                error = %e,
-                "ledger: workload registry map unavailable at boot - certificate-workload calls fail-closed until next boot"
-            );
-            sentin8::auth::workload_registry::WorkloadMap::boot_load_empty("bill8:ledger")
-        }
-    };
+    let workload_registry =
+        match sentin8::auth::workload_registry::WorkloadMap::boot_load("bill8:ledger").await {
+            Ok(map) => map,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "ledger: workload registry map unavailable at boot - certificate-workload calls fail-closed until next boot"
+                );
+                sentin8::auth::workload_registry::WorkloadMap::boot_load_empty("bill8:ledger")
+            }
+        };
 
     Ok(handlers::AppState {
         config: Arc::new(config),
@@ -131,7 +128,7 @@ pub fn routes(router: axum::Router<handlers::AppState>) -> axum::Router<handlers
             "/v1/fees",
             get(handlers::fees::list_fees).post(handlers::transfers::upsert_fee),
         )
-        // Payout schedules (LED-7) + the Cron proxy-back tick.
+        // Payout schedules + the Cron proxy-back tick.
         .route(
             "/v1/payout-schedules",
             get(handlers::payout_schedules::list_payout_schedules)

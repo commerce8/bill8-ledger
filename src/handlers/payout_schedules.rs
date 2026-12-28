@@ -3,9 +3,9 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Bill8:Ledger
 // SPDX-License-Identifier: Apache-2.0
 
-//! Payout-schedule handlers (LED-7) - automatic payouts via the
+//! Payout-schedule handlers - automatic payouts via the
 //! Sentin8:Cron proxy-back run. At most one payout per schedule tick;
-//! every payout obeys the available-balance guard (LED-3's rules).
+//! every payout obeys the available-balance guard (its rules).
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -263,7 +263,7 @@ pub async fn run_payout_schedules(
         let minimum: Decimal = s.get("minimum_amount");
         let currency: String = s.get("currency");
 
-        // The available balance under its row lock (LED-3 guard).
+        // The available balance under its row lock (guard).
         let avail_row = sqlx::query(
             "SELECT id, amount FROM ledger.balances WHERE account_id = $1 AND name = 'available' AND currency = $2 FOR UPDATE",
         )
